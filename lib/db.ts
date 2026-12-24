@@ -25,14 +25,15 @@ const SEED_VERSION = 4;
 let cache: Database | null = null;
 let adminEnforced = false; // re-checked whenever cache is (re)loaded/replaced
 
-// ─── Forced admin credentials (hard-locked, by design) ──────────────────────
-// The canonical AgriAI admin identity is pinned to these exact credentials.
-// This is intentional: no matter what is in `data/db.json`, what was mirrored
-// to PostgreSQL, what ADMIN_EMAIL/ADMIN_PASSWORD env vars say, or whether the
-// stored password hash was changed/corrupted/tampered with, the account below
-// is force-restored on every boot so this login always works.
-export const FORCED_ADMIN_EMAIL = "admin@agriai.gh";
-export const FORCED_ADMIN_PASSWORD = "AgriAI@2026Admin";
+// ─── Admin bootstrap (environment-driven) ────────────────────────────────────
+// The admin account is created and kept in sync from ADMIN_EMAIL and
+// ADMIN_PASSWORD. No admin credentials are stored in source code. When these
+// variables are unset, no admin account is created or updated.
+// The legacy account that previously shipped with a public password is removed
+// on load (see LEGACY_ADMIN_EMAIL).
+const LEGACY_ADMIN_EMAIL = "admin@agriai.gh";
+export const FORCED_ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
+export const FORCED_ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "";
 
 export function uid(prefix = "id"): string {
   return `${prefix}_${Date.now().toString(36)}${crypto.randomBytes(4).toString("hex")}`;
@@ -174,24 +175,10 @@ const SEED_KNOWLEDGE: Omit<KnowledgeEntry, "id" | "updatedAt">[] = [
 // ─── Load / persist ──────────────────────────────────────────────────────────
 
 function defaultDB(): Database {
-  // Admin identity is force-pinned — env vars can no longer override it.
-  const email = FORCED_ADMIN_EMAIL;
-  const password = FORCED_ADMIN_PASSWORD;
-  const name = process.env.ADMIN_NAME || "AgriAI Admin";
-
   return {
     version: SEED_VERSION,
     settings: { ...DEFAULT_SETTINGS },
-    users: [
-      {
-        id: uid("usr"),
-        name,
-        email,
-        passwordHash: bcrypt.hashSync(password, 10),
-        role: "admin",
-        createdAt: Date.now(),
-      },
-    ],
+    users: [],
     sessions: [],
     chats: [],
     feedback: [],
@@ -224,56 +211,63 @@ function defaultDB(): Database {
 }
 
 /**
- * Force-heals the admin account on every load/mutation. Guarantees that a
- * user with FORCED_ADMIN_EMAIL exists, has the "admin" role, and has a
- * password hash matching FORCED_ADMIN_PASSWORD — no matter what is currently
- * stored (tampered hash, wrong role, missing account, stale seed, restored
- * backup, etc.). This makes the credential change unconditional and
- * self-repairing across restarts, Postgres hydration, and manual edits.
+ * Keeps the bootstrap admin in sync with ADMIN_EMAIL / ADMIN_PASSWORD on every
+ * load, so rotating the environment variable rotates the password and a
+ * tampered hash repairs itself. Also removes the legacy public-password account.
  */
-function enforceForcedAdmin(db: Database): boolean {
+function enforceBootstrapAdmin(db: Database): boolean {
   let changed = false;
-  const targetEmail = FORCED_ADMIN_EMAIL.toLowerCase();
-  let admin = db.users.find((u) => u.email.toLowerCase() === targetEmail);
+  const targetEmail = FORCED_ADMIN_EMAIL;
 
-  if (!admin) {
-    admin = {
-      id: uid("usr"),
-      name: process.env.ADMIN_NAME || "AgriAI Admin",
-      email: targetEmail,
-      passwordHash: bcrypt.hashSync(FORCED_ADMIN_PASSWORD, 10),
-      role: "admin",
-      createdAt: Date.now(),
-    };
-    db.users.unshift(admin);
-    changed = true;
-  } else {
-    if (admin.email !== targetEmail) {
-      admin.email = targetEmail;
-      changed = true;
-    }
-    if (admin.role !== "admin") {
-      admin.role = "admin";
-      changed = true;
-    }
-    let hashOk = false;
-    try {
-      hashOk = bcrypt.compareSync(FORCED_ADMIN_PASSWORD, admin.passwordHash);
-    } catch {
-      hashOk = false;
-    }
-    if (!hashOk) {
-      admin.passwordHash = bcrypt.hashSync(FORCED_ADMIN_PASSWORD, 10);
-      changed = true;
-    }
+  if (targetEmail !== LEGACY_ADMIN_EMAIL) {
+    const before = db.users.length;
+    db.users = db.users.filter((u) => u.email.toLowerCase() !== LEGACY_ADMIN_EMAIL);
+    if (db.users.length !== before) changed = true;
   }
 
-  // Invalidate any lingering sessions tied to the old/rotated credentials so
-  // the forced password takes effect immediately everywhere.
+  if (targetEmail && FORCED_ADMIN_PASSWORD) {
+    let admin = db.users.find((u) => u.email.toLowerCase() === targetEmail);
+    if (!admin) {
+      admin = {
+        id: uid("usr"),
+        name: process.env.ADMIN_NAME || "AgriAI Admin",
+        email: targetEmail,
+        passwordHash: bcrypt.hashSync(FORCED_ADMIN_PASSWORD, 10),
+        role: "admin",
+        createdAt: Date.now(),
+      };
+      db.users.unshift(admin);
+      changed = true;
+    } else {
+      if (admin.email !== targetEmail) {
+        admin.email = targetEmail;
+        changed = true;
+      }
+      if (admin.role !== "admin") {
+        admin.role = "admin";
+        changed = true;
+      }
+      let hashOk = false;
+      try {
+        hashOk = bcrypt.compareSync(FORCED_ADMIN_PASSWORD, admin.passwordHash);
+      } catch {
+        hashOk = false;
+      }
+      if (!hashOk) {
+        admin.passwordHash = bcrypt.hashSync(FORCED_ADMIN_PASSWORD, 10);
+        changed = true;
+      }
+    }
+  } else if (!db.users.some((u) => u.role === "admin")) {
+    console.warn("[db] ADMIN_EMAIL and ADMIN_PASSWORD are not set; no admin account is available.");
+  }
+
+  // Invalidate sessions for the legacy account and any account whose credentials changed.
   if (changed) {
-    db.sessions = db.sessions.filter((s) => s.email.toLowerCase() !== targetEmail);
+    db.sessions = db.sessions.filter(
+      (s) => s.email.toLowerCase() !== LEGACY_ADMIN_EMAIL && s.email.toLowerCase() !== targetEmail
+    );
   }
-
   return changed;
 }
 
@@ -290,14 +284,14 @@ function load(): Database {
         analytics: { ...base.analytics, ...(raw.analytics || {}) },
         secrets: { ...base.secrets, ...(raw.secrets || {}) },
       };
-      if (enforceForcedAdmin(merged)) persist(merged);
+      if (enforceBootstrapAdmin(merged)) persist(merged);
       return merged;
     }
   } catch (err) {
     console.error("[db] Failed to read database, reseeding:", err);
   }
   const db = defaultDB();
-  enforceForcedAdmin(db);
+  enforceBootstrapAdmin(db);
   persist(db);
   return db;
 }
@@ -320,7 +314,7 @@ export function getDB(): Database {
     cache = load();
     adminEnforced = true; // load() already ran the forced-admin check
   } else if (!adminEnforced) {
-    if (enforceForcedAdmin(cache)) persist(cache);
+    if (enforceBootstrapAdmin(cache)) persist(cache);
     adminEnforced = true;
   }
   return cache;
@@ -339,7 +333,7 @@ export async function hydrateFromPostgres(
     const doc = await loader();
     if (!doc) return;
     cache = doc;
-    enforceForcedAdmin(cache); // credentials are pinned even in restored backups
+    enforceBootstrapAdmin(cache); // credentials are pinned even in restored backups
     adminEnforced = true;
     persist(cache); // recreate the local file
     console.log("[db] hydrated document from PostgreSQL");
