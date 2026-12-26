@@ -1,3 +1,9 @@
+<p align="center"><img src="docs/readme/banner.svg" alt="AgriAI. Farming help for Ghana, in the language you speak." width="100%"></p>
+
+<p align="center"><a href="https://agriai-uskl.onrender.com"><b>Open the live site</b></a></p>
+
+<p align="center"><a href="https://agriai-uskl.onrender.com"><img src="docs/readme/preview.gif" alt="AgriAI interface in motion" width="85%"></a></p>
+
 # 🌱 AgriAI 2.0
 
 **Intelligent Farming Assistant for Ghana** — a next-generation, full-stack AI platform built by **Thaddeus Nii Teiko Tagoe** (University of Ghana).
