@@ -19,6 +19,7 @@ import CropStudio from "@/components/CropStudio";
 import FAQ from "@/components/FAQ";
 import Newsletter from "@/components/Newsletter";
 import Footer from "@/components/Footer";
+import SignatureMotion from "@/components/SignatureMotion";
 
 const MARQUEE_ITEMS = [
   "🌽 Maize", "🍫 Cocoa", "🌿 Cassava", "🍠 Yam", "🍌 Plantain", "🌾 Rice",
@@ -92,6 +93,7 @@ function PageInner() {
 export default function Home() {
   return (
     <SiteProvider>
+      <SignatureMotion />
       <PageInner />
     </SiteProvider>
   );
